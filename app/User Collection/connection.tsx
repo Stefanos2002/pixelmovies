@@ -3,7 +3,13 @@ import clientPromise from "../../authDbConnection/mongo/page";
 import crypto from "crypto";
 import bcrypt from "bcryptjs";
 import nodemailer from "nodemailer";
-import { User, Library, MovieReview, Review, ShowReview } from "../Constants/constants";
+import {
+  User,
+  Library,
+  MovieReview,
+  Review,
+  ShowReview,
+} from "../Constants/constants";
 
 let client: MongoClient | undefined;
 let db: Db | undefined;
@@ -35,7 +41,8 @@ export class AuthError extends Error {
 
 // Emails are compared case-insensitively (John@Gmail.com === john@gmail.com)
 const CASE_INSENSITIVE = { collation: { locale: "en", strength: 2 } };
-export const normalizeEmail = (email: string) => (email || "").trim().toLowerCase();
+export const normalizeEmail = (email: string) =>
+  (email || "").trim().toLowerCase();
 
 const PROVIDER_LABELS: Record<string, string> = {
   google: "Google",
@@ -60,7 +67,7 @@ export const addUser = async (data: User) => {
     if (provider !== "credentials") {
       throw new AuthError(
         `This email is already registered with ${providerLabel(provider)}. Please sign in with ${providerLabel(provider)} instead.`,
-        409
+        409,
       );
     }
     if (!existing.isVerified) {
@@ -68,7 +75,7 @@ export const addUser = async (data: User) => {
       const verificationToken = crypto.randomBytes(32).toString("hex");
       await users.updateOne(
         { _id: existing._id },
-        { $set: { verificationToken, verificationExpires: tokenExpiry() } }
+        { $set: { verificationToken, verificationExpires: tokenExpiry() } },
       );
       try {
         await sendVerificationEmail(email, verificationToken);
@@ -76,7 +83,7 @@ export const addUser = async (data: User) => {
         console.error("Failed to resend verification email:", error);
         throw new AuthError(
           "We couldn't send the verification email. Please try again later.",
-          502
+          502,
         );
       }
       return {
@@ -87,7 +94,7 @@ export const addUser = async (data: User) => {
     }
     throw new AuthError(
       "An account with this email already exists. Try signing in instead.",
-      409
+      409,
     );
   }
 
@@ -116,7 +123,7 @@ export const addUser = async (data: User) => {
     await users.deleteOne({ _id: result.insertedId });
     throw new AuthError(
       "We couldn't send the verification email. Please try again later.",
-      502
+      502,
     );
   }
 
@@ -192,9 +199,9 @@ const sendVerificationEmail = async (email: string, token: string) => {
     text: `Please verify your email by clicking on the following link: ${verificationUrl}`,
     html: `
     <div style="font-family: Arial, sans-serif; color: #333;">
-      <h1 style="color: #4CAF50;">Verify Your Email Address</h1>
+      <h1 style="color: #5228b0;">Verify Your Email Address</h1>
       <p>Please verify your email by clicking on the following link:</p>
-      <a href="${verificationUrl}" style="color: #ffffff; background-color: #4CAF50; padding: 10px 15px; text-decoration: none; border-radius: 5px;">Verify Email</a>
+      <a href="${verificationUrl}" style="color: #ffffff; background-color: #5228b0; padding: 10px 15px; text-decoration: none; border-radius: 5px;">Verify Email</a>
       <p>If you did not request this email, please ignore it.</p>
     </div>
   `, // HTML content of the email
@@ -240,7 +247,7 @@ export const verifyUserEmail = async (token: string) => {
         $set: { isVerified: true }, // Set the user as verified
         $unset: { verificationToken: "", verificationExpires: "" },
       },
-      { returnDocument: "after" } // Return the updated document after the update
+      { returnDocument: "after" }, // Return the updated document after the update
     );
     //here will be the logic of redirect
     if (!updatedUser) {
@@ -270,7 +277,7 @@ export const logUser = async (email: string, password: string) => {
   try {
     const user = await users.findOne(
       { email: normalizeEmail(email) },
-      CASE_INSENSITIVE
+      CASE_INSENSITIVE,
     );
     if (!user) {
       return { status: 400, message: "User does not exist" };
@@ -284,7 +291,7 @@ export const logUser = async (email: string, password: string) => {
     // Compare the hashed password with the plain-text password
     const isPasswordCorrect = await bcrypt.compare(
       password,
-      user.password || ""
+      user.password || "",
     );
     if (!isPasswordCorrect) {
       return { status: 400, message: "Username or password is incorrect" };
@@ -310,7 +317,10 @@ export const findUserByEmail = async (email: string) => {
   if (!users) throw new Error("Users collection is not initialized");
 
   if (!email) return null;
-  return await users.findOne({ email: normalizeEmail(email) }, CASE_INSENSITIVE);
+  return await users.findOne(
+    { email: normalizeEmail(email) },
+    CASE_INSENSITIVE,
+  );
 };
 
 //FIND ALL USERS FROM DB (USED FOR RENDERING ALL REVIEWS FOR A GAME)
@@ -351,7 +361,7 @@ export const findUsersWithShowReviews = async () => {
 //FUNCTION TO UPDATE USER IMAGE
 export const updateUserImage = async (
   email: string,
-  profilePicture: string
+  profilePicture: string,
 ) => {
   if (!users) await init();
   if (!users) throw new Error("Users collection is not initialized");
@@ -360,7 +370,7 @@ export const updateUserImage = async (
   const result = await users.findOneAndUpdate(
     { email }, // Find user by email
     { $set: { profilePicture } }, // Update the profilePicture field
-    { returnDocument: "after" } // Return the updated document
+    { returnDocument: "after" }, // Return the updated document
   );
 
   return result?.profilePicture;
@@ -407,7 +417,7 @@ export const findUserById = async (id: string) => {
 //FUNCTION TO UPDATE USER FIELDS
 export const updateUserById = async (
   id: string,
-  updatedFields: { username?: string; password?: string }
+  updatedFields: { username?: string; password?: string },
 ) => {
   if (!users) await init();
   if (!users) throw new Error("Users collection is not initialized");
@@ -417,7 +427,7 @@ export const updateUserById = async (
     const result = await users.findOneAndUpdate(
       { _id: objectId },
       { $set: updatedFields }, // Use $set to only update the provided fields
-      { returnDocument: "after" } // Return the updated document
+      { returnDocument: "after" }, // Return the updated document
     );
     return result;
   } catch (error) {
@@ -427,7 +437,10 @@ export const updateUserById = async (
 };
 
 //FUNTION ADDING A MOVIE TO WATCHLIST
-export const addToWatchlist = async (userId: string, item: {id: number; media_type:string}) => {
+export const addToWatchlist = async (
+  userId: string,
+  item: { id: number; media_type: string },
+) => {
   if (!users) await init();
   if (!users) throw new Error("Users collection is not initialized");
 
@@ -436,7 +449,7 @@ export const addToWatchlist = async (userId: string, item: {id: number; media_ty
     const result = await users.findOneAndUpdate(
       { _id: objectId },
       { $addToSet: { watchlist: item } }, // Use $addToSet to add the movieId to the watchlist array
-      { returnDocument: "after" } // Return the updated document
+      { returnDocument: "after" }, // Return the updated document
     );
     return result;
   } catch (error) {
@@ -451,7 +464,7 @@ export const addToList = async (
   gameId: number,
   gameName: string,
   gamePic: string,
-  date: Date
+  date: Date,
 ) => {
   if (!users) await init();
   if (!users) throw new Error("Users collection is not initialized");
@@ -478,7 +491,7 @@ export const addToList = async (
     const result = await users.findOneAndUpdate(
       { _id: objectId },
       { $addToSet: { library: newAddition } }, // Use $addToSet to add the elements
-      { returnDocument: "after" } // Return the updated document
+      { returnDocument: "after" }, // Return the updated document
     );
     return result;
   } catch (error) {
@@ -494,7 +507,7 @@ export const addMovieReview = async (
   movieName: string,
   text: string,
   rating: number,
-  date: Date
+  date: Date,
 ) => {
   if (!users) await init();
   if (!users) throw new Error("Users collection is not initialized");
@@ -522,7 +535,7 @@ export const addMovieReview = async (
     const result = await users.findOneAndUpdate(
       { _id: objectId },
       { $push: { user_movie_reviews: newReview } },
-      { returnDocument: "after" }
+      { returnDocument: "after" },
     );
     return result;
   } catch (error) {
@@ -538,7 +551,7 @@ export const addShowReview = async (
   showName: string,
   text: string,
   rating: number,
-  date: Date
+  date: Date,
 ) => {
   if (!users) await init();
   if (!users) throw new Error("Users collection is not initialized");
@@ -566,7 +579,7 @@ export const addShowReview = async (
     const result = await users.findOneAndUpdate(
       { _id: objectId },
       { $push: { user_show_reviews: newReview } },
-      { returnDocument: "after" }
+      { returnDocument: "after" },
     );
     return result;
   } catch (error) {
@@ -582,7 +595,7 @@ export const addUserReview = async (
   gameName: string,
   reaction: string,
   text: string,
-  date: Date
+  date: Date,
 ) => {
   if (!users) await init();
   if (!users) throw new Error("Users collection is not initialized");
@@ -610,7 +623,7 @@ export const addUserReview = async (
     const result = await users.findOneAndUpdate(
       { _id: objectId },
       { $push: { user_reviews: newReview } },
-      { returnDocument: "after" }
+      { returnDocument: "after" },
     );
     return result;
   } catch (error) {
@@ -654,7 +667,7 @@ export const removeGame = async (userId: string, libraryId: number) => {
     // Update the user's library by removing the game with the specified gameId
     const result = await users.updateOne(
       { _id: objectId }, // Find the user by _id
-      { $pull: { library: { libraryId: libraryId } } } // Remove the game from the library array
+      { $pull: { library: { libraryId: libraryId } } }, // Remove the game from the library array
     );
 
     if (result.modifiedCount === 1) {
@@ -680,7 +693,7 @@ export const removeReview = async (userId: string, reviewId: number) => {
     // Update the user's library by removing the game with the specified gameId
     const result = await users.updateOne(
       { _id: objectId }, // Find the user by _id
-      { $pull: { user_reviews: { reviewId: reviewId } } } // Remove the game from the library array
+      { $pull: { user_reviews: { reviewId: reviewId } } }, // Remove the game from the library array
     );
 
     if (result.modifiedCount === 1) {

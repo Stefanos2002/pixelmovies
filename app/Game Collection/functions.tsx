@@ -755,22 +755,10 @@ export const searchGames = async (query: string): Promise<PostResult[]> => {
     .project(minimalGameProjection)
     .toArray()) as PostResult[];
 
-  const stripPunct = (s: string) =>
-    s.toLowerCase().replace(/[\s\-'’‘.:,]+/g, "");
-  const q = stripPunct(normalized);
-  const sorted = docs.sort((a, b) => {
-    const aName = stripPunct(a.name);
-    const bName = stripPunct(b.name);
-    const aExact = aName === q;
-    const bExact = bName === q;
-    if (aExact !== bExact) return aExact ? -1 : 1;
-    const aStarts = aName.startsWith(q);
-    const bStarts = bName.startsWith(q);
-    if (aStarts !== bStarts) return aStarts ? -1 : 1;
-    return 0;
-  });
-
-  return sorted.filter(isMainstreamGame).map(normalizeGameDocument);
+  // Newest first, same as the unfiltered games list
+  return sortGamesByRelease(
+    docs.filter(isMainstreamGame).map(normalizeGameDocument),
+  );
 };
 
 export const getGameBySlug = async (name: string) => {
