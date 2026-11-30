@@ -1,4 +1,4 @@
-import { getAllGames } from "@/app/Game Collection/functions";
+import { getAllGameSlugs } from "@/app/Game Collection/functions";
 
 // Sitemap of every game detail page, generated from the database so newly
 // added games are picked up automatically. Linked from /sitemap.xml and
@@ -10,15 +10,13 @@ const escapeXml = (s: string) =>
   s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 export async function GET() {
-  const games = await getAllGames();
-  const seen = new Set<string>();
+  const slugs = Array.from(new Set(await getAllGameSlugs()));
 
-  const urls = games
-    .filter((g) => g.slug && !seen.has(g.slug) && seen.add(g.slug))
+  const urls = slugs
     .slice(0, 50000) // sitemap protocol limit
     .map(
-      (g) =>
-        `<url><loc>${SITE}/games/${escapeXml(g.slug)}</loc><changefreq>weekly</changefreq><priority>0.6</priority></url>`,
+      (slug) =>
+        `<url><loc>${SITE}/games/${escapeXml(slug)}</loc><changefreq>weekly</changefreq><priority>0.6</priority></url>`,
     )
     .join("");
 

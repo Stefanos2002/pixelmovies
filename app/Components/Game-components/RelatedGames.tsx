@@ -1,7 +1,7 @@
 // app/Components/Game-components/RelatedGames.tsx
 import {
   getGameBySlug,
-  getGamesByGenre,
+  getGamesPage,
 } from "@/app/Game Collection/functions";
 import GameList from "./GameList";
 
@@ -34,13 +34,13 @@ const RelatedGames = async ({ params }: { params: any }) => {
       (a, b) => (GENRE_PRIORITY[b.slug] ?? 0) - (GENRE_PRIORITY[a.slug] ?? 0),
     )[0];
 
-  const related = await getGamesByGenre(primaryGenre.slug);
-  const eligible = related
-    .filter((g) => g.slug !== game.slug)
-    .sort(
-      (a, b) => new Date(b.released).getTime() - new Date(a.released).getTime(),
-    );
-  const pool = eligible.slice(0, 30);
+  // 31 newest in the genre (already sorted by release in Mongo), minus this game
+  const { games: related } = await getGamesPage({
+    genre: primaryGenre.slug,
+    page: 1,
+    pageSize: 31,
+  });
+  const pool = related.filter((g) => g.slug !== game.slug).slice(0, 30);
   const offset = game.id % (pool.length || 1);
   const rotated = [...pool.slice(offset), ...pool.slice(0, offset)];
   const filtered = rotated.slice(0, 6);

@@ -20,7 +20,7 @@ const bundleAnalyzer = withBundleAnalyzer({
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   images: {
-    minimumCacheTTL: 2592000, // 30 days — RAWG images never change
+    unoptimized: true,
     remotePatterns: [
       {
         protocol: "https",
@@ -38,7 +38,10 @@ const nextConfig = {
         source: "/:path*",
         headers: [
           // Force HTTPS for a year (Vercel serves HTTPS already)
-          { key: "Strict-Transport-Security", value: "max-age=31536000; includeSubDomains" },
+          {
+            key: "Strict-Transport-Security",
+            value: "max-age=31536000; includeSubDomains",
+          },
           // Stop browsers guessing content types
           { key: "X-Content-Type-Options", value: "nosniff" },
           // Don't let other sites embed us in an iframe (clickjacking)
@@ -47,7 +50,10 @@ const nextConfig = {
           // Send only the origin to other sites, never full URLs
           { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
           // Features the site never uses
-          { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=(), payment=()" },
+          {
+            key: "Permissions-Policy",
+            value: "camera=(), microphone=(), geolocation=(), payment=()",
+          },
         ],
       },
     ];

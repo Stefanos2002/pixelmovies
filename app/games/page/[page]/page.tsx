@@ -5,16 +5,13 @@ import MainPage from "@/app/Components/Game-components/MainPage";
 import NavBar from "@/app/Components/Game-components/NavBar";
 import { pageSize } from "@/app/Constants/constants";
 import {
-  seedGamesDB,
-  getGamesByPlatform,
-  getGamesByGenre,
-  getGamesByPlatformAndGenre,
   searchGames,
   paginateGames,
   extractGenres,
-  sortGamesByRelease,
-  getCachedGenres,
+  getGamesPage,
+  getGenres,
 } from "@/app/Game Collection/functions";
+import type { PostResult, Genre } from "@/app/Constants/constants";
 import Sort from "@/app/Components/Game-components/Sort";
 import Genres from "@/app/Components/Game-components/Genres";
 import GameList from "@/app/Components/Game-components/GameList";
@@ -58,29 +55,32 @@ const Posts = async ({ params, searchParams }: PageProps) => {
     const search = searchParams.search;
     const page = Number(params.page);
 
-    let gameData;
+    let paginatedGames: PostResult[];
+    let total: number;
+    let genres: Genre[];
+
     if (search) {
-      gameData = await searchGames(search);
-    } else if (consoleName && genre) {
-      gameData = await getGamesByPlatformAndGenre(consoleName, genre);
-    } else if (consoleName) {
-      gameData = await getGamesByPlatform(consoleName);
-    } else if (genre) {
-      gameData = await getGamesByGenre(genre);
+      // Search returns a small, relevance-ordered list — page it in memory
+      let gameData = await searchGames(search);
+      if (sort === "name-first") {
+        gameData = gameData.slice().sort((a, b) => a.name.localeCompare(b.name));
+      } else if (sort === "rating-first") {
+        gameData = gameData.slice().sort((a, b) => b.rating - a.rating);
+      }
+      paginatedGames = paginateGames(gameData, page, pageSize);
+      total = gameData.length;
+      genres = extractGenres(gameData);
     } else {
-      gameData = await seedGamesDB();
+      // Filtering, sorting and paging all happen in Mongo
+      const [result, genreList] = await Promise.all([
+        getGamesPage({ platform: consoleName, genre, sort, page, pageSize }),
+        // With a genre selected, list every genre so the user can switch
+        getGenres(genre ? undefined : consoleName),
+      ]);
+      paginatedGames = result.games;
+      total = result.total;
+      genres = genreList;
     }
-
-    if (sort === "name-first") {
-      gameData = gameData.slice().sort((a, b) => a.name.localeCompare(b.name));
-    } else if (sort === "rating-first") {
-      gameData = gameData.slice().sort((a, b) => b.rating - a.rating);
-    } else {
-      sortGamesByRelease(gameData);
-    }
-
-    const genres = genre ? await getCachedGenres() : extractGenres(gameData);
-    const paginatedGames = paginateGames(gameData, page, pageSize);
 
     return (
       <div>
@@ -94,7 +94,7 @@ const Posts = async ({ params, searchParams }: PageProps) => {
           <Buttons
             link="/games/page"
             page={page}
-            gamesLength={gameData.length}
+            gamesLength={total}
             consoleName={consoleName}
             genre={genre}
             sort={sort}

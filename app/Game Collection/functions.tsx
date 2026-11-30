@@ -227,15 +227,29 @@ const refreshRecentGames = async (gameCollection: Collection<Document>) => {
   console.log(`Recent games refresh: upserted ${total} games`);
 };
 
-// Layer 1b — One-off historical backfill, only while the DB is under the cap
+const BACKFILL_PAGES_PER_RANGE = 20;
+
+// Layer 1b — Historical backfill, run only from the cron route.
+// Progress (date range + page) is stored in games_meta, so every run resumes
+// where the previous one stopped instead of re-fetching the same pages, and
+// it stops for good once all ranges are walked or the cap is reached.
+// Returns the number of games inserted.
 const backfillHistoricalGames = async (
   gameCollection: Collection<Document>,
-  existingGames: PostResult[],
+  deadline: number,
 ) => {
-  let remainingSpace = Math.max(0, MAX_STORED_GAMES - existingGames.length);
-  if (remainingSpace <= 0) return;
+  const client = await clientPromise;
+  const meta = client.db().collection("games_meta");
+  const state = await meta.findOne({ key: "backfill" });
+  if (state?.done) return 0;
 
-  const existingIds = new Set(existingGames.map((game) => game.id));
+  // Count every stored game (not the mainstream-filtered list), otherwise
+  // the count can stay under the cap forever
+  let remainingSpace = Math.max(
+    0,
+    MAX_STORED_GAMES - (await gameCollection.countDocuments()),
+  );
+
   const lastYear = new Date().getFullYear();
   const dateRanges: string[] = [];
   for (let year = 2000; year <= lastYear; year += 5) {
@@ -244,66 +258,89 @@ const backfillHistoricalGames = async (
   }
   dateRanges.reverse();
 
-    for (const dateRange of dateRanges) {
-      if (remainingSpace <= 0) break;
-      console.log(`Checking date range: ${dateRange}`);
+  let rangeIndex: number = state?.rangeIndex ?? 0;
+  let page: number = state?.page ?? 1;
+  let inserted = 0;
 
-      for (let page = 1; page <= 20 && remainingSpace > 0; page += 1) {
-        const dateRangeUrl = `${apiPosterUrl}&dates=${dateRange}&ordering=-added&page_size=${RANGE_PAGE_SIZE}`;
-        const gameResults = await getGameData(dateRangeUrl, page);
+  while (
+    rangeIndex < dateRanges.length &&
+    remainingSpace > 0 &&
+    Date.now() < deadline
+  ) {
+    const dateRange = dateRanges[rangeIndex];
+    const url = `${apiPosterUrl}&dates=${dateRange}&ordering=-added&page_size=${RANGE_PAGE_SIZE}`;
+    const results = await getGameData(url, page);
 
-        if (!gameResults.length) {
-          console.log(`No results for ${dateRange} page ${page}`);
-          break;
-        }
+    const mainstream = results.filter(isMainstreamGame);
+    const existingIds = new Set(
+      (
+        await gameCollection
+          .find({ id: { $in: mainstream.map((g) => g.id) } })
+          .project({ id: 1 })
+          .toArray()
+      ).map((d) => d.id),
+    );
+    const toInsert = mainstream
+      .filter((g) => !existingIds.has(g.id))
+      .slice(0, remainingSpace);
 
-        const filteredResults = gameResults
-          .filter(isMainstreamGame)
-          .filter((game) => !existingIds.has(game.id));
-
-        if (!filteredResults.length) {
-          if (page === 1) {
-            console.log(
-              `No mainstream RAWG results for date range ${dateRange}`,
-            );
-          }
-          if (gameResults.length < RANGE_PAGE_SIZE) break;
-          continue;
-        }
-
-        const gamesToInsert = filteredResults.slice(0, remainingSpace);
-
-        if (gamesToInsert.length > 0) {
-          await upsertGames(gameCollection, gamesToInsert);
-          gamesToInsert.forEach((game) => existingIds.add(game.id));
-          remainingSpace = Math.max(0, remainingSpace - gamesToInsert.length);
-          console.log(
-            `Inserted ${gamesToInsert.length} games for ${dateRange} page ${page}`,
-          );
-        }
-
-        if (gameResults.length < RANGE_PAGE_SIZE) break;
-      }
+    if (toInsert.length) {
+      await upsertGames(gameCollection, toInsert);
+      remainingSpace -= toInsert.length;
+      inserted += toInsert.length;
+      console.log(
+        `Backfill: inserted ${toInsert.length} games for ${dateRange} page ${page}`,
+      );
     }
+
+    // Advance the cursor
+    if (results.length < RANGE_PAGE_SIZE || page >= BACKFILL_PAGES_PER_RANGE) {
+      rangeIndex += 1;
+      page = 1;
+    } else {
+      page += 1;
+    }
+  }
+
+  const done = rangeIndex >= dateRanges.length || remainingSpace <= 0;
+  await meta.updateOne(
+    { key: "backfill" },
+    { $set: { rangeIndex, page, done, at: new Date() } },
+    { upsert: true },
+  );
+  return inserted;
 };
 
-let inflightSeed: Promise<PostResult[]> | null = null;
-
-const loadAndSeedGames = async (): Promise<PostResult[]> => {
+// Called ONLY by the cron route (/api/cron/sync-games), never during a page
+// request — RAWG calls are slow and used to make /games time out.
+export const syncGamesFromRawg = async (timeBudgetMs: number) => {
+  const deadline = Date.now() + timeBudgetMs;
   const gameCollection = await getGamesCollection();
+  const result = { recent: "ok", backfilled: 0, backfill: "ok" };
 
-  // RAWG problems must never take the games page down — fall back to the DB
   try {
     await refreshRecentGames(gameCollection);
   } catch (error) {
     console.error("Recent games refresh failed:", error);
+    result.recent = "failed";
   }
   try {
-    await backfillHistoricalGames(gameCollection, await getAllGames());
+    result.backfilled = await backfillHistoricalGames(gameCollection, deadline);
   } catch (error) {
     console.error("Historical backfill failed:", error);
+    result.backfill = "failed";
   }
 
+  // Drop this instance's in-memory copy so it picks up the new games
+  cachedGames = null;
+  lastUpdated = null;
+  return result;
+};
+
+let inflightSeed: Promise<PostResult[]> | null = null;
+
+// Read-only: one DB query, no external API calls
+const loadAndSeedGames = async (): Promise<PostResult[]> => {
   // Sort BEFORE anything is cached, so the newest games always come first
   const games = sortGamesByRelease(await getAllGames());
   cachedGames = games;
@@ -507,6 +544,115 @@ export const getGamesByPlatformAndGenre = async (
     .toArray()) as PostResult[];
 
   return filteredGames.map(normalizeGameDocument).filter(isMainstreamGame);
+};
+
+// Same rules as isMainstreamGame, expressed as a Mongo filter so the DB does
+// the filtering/sorting/paging and we never download the whole collection
+const EDITION_REGEX = new RegExp(
+  EDITION_KEYWORDS.map((kw) => kw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(
+    "|",
+  ),
+  "i",
+);
+
+const buildGameFilter = (platform?: string, genre?: string) => {
+  const filter: Record<string, any> = {
+    ...getValidGameFilter(),
+    name: { $not: EDITION_REGEX },
+    "esrb_rating.slug": { $ne: "adults-only" },
+    ratings_count: { $gte: MAINSTREAM_MIN_RATINGS },
+    $or: [
+      { rating: { $gte: MAINSTREAM_MIN_RATING } },
+      { metacritic: { $gte: MAINSTREAM_MIN_METACRITIC } },
+    ],
+  };
+  // Both conditions target genres.slug, so combine them with $and
+  const genreConds: Record<string, any>[] = [
+    { "genres.slug": { $nin: EXCLUDED_GENRE_SLUGS } },
+  ];
+  if (genre) genreConds.push({ "genres.slug": genre });
+  filter.$and = genreConds;
+
+  if (platform) {
+    const platformId = platformIds[platform.toLowerCase()];
+    if (!platformId) throw new Error(`Invalid platform name: ${platform}`);
+    filter["parent_platforms.platform.id"] = platformId;
+  }
+  return filter;
+};
+
+const SORTS: Record<string, Record<string, 1 | -1>> = {
+  "name-first": { name: 1 },
+  "rating-first": { rating: -1, name: 1 },
+  default: { released: -1, name: 1 },
+};
+
+// One page of games + the total count, fetched directly from Mongo
+export const getGamesPage = async ({
+  platform,
+  genre,
+  sort,
+  page,
+  pageSize,
+}: {
+  platform?: string;
+  genre?: string;
+  sort?: string;
+  page: number;
+  pageSize: number;
+}): Promise<{ games: PostResult[]; total: number }> => {
+  const gameCollection = await getGamesCollection();
+  const filter = buildGameFilter(platform, genre);
+  const safePage = Math.max(1, page || 1);
+
+  const [docs, total] = await Promise.all([
+    gameCollection
+      .find<PostResult>(filter)
+      .project(minimalGameProjection)
+      .sort(SORTS[sort ?? ""] ?? SORTS.default)
+      .collation({ locale: "en" })
+      .skip((safePage - 1) * pageSize)
+      .limit(pageSize)
+      .toArray(),
+    gameCollection.countDocuments(filter),
+  ]);
+
+  return { games: (docs as PostResult[]).map(normalizeGameDocument), total };
+};
+
+// Distinct genres across mainstream games (optionally for one platform),
+// computed in Mongo and cached for an hour
+export const getGenres = unstable_cache(
+  async (platform?: string): Promise<Genre[]> => {
+    const gameCollection = await getGamesCollection();
+    const rows = await gameCollection
+      .aggregate([
+        { $match: buildGameFilter(platform) },
+        { $unwind: "$genres" },
+        {
+          $group: {
+            _id: "$genres.id",
+            name: { $first: "$genres.name" },
+            slug: { $first: "$genres.slug" },
+          },
+        },
+        { $sort: { name: 1 } },
+      ])
+      .toArray();
+    return rows.map((r) => ({ id: r._id, name: r.name, slug: r.slug }) as Genre);
+  },
+  ["games-genres"],
+  { revalidate: 3600 },
+);
+
+// Only the slugs, for the sitemap
+export const getAllGameSlugs = async (): Promise<string[]> => {
+  const gameCollection = await getGamesCollection();
+  const docs = await gameCollection
+    .find(buildGameFilter())
+    .project({ slug: 1, _id: 0 })
+    .toArray();
+  return docs.map((d) => d.slug).filter(Boolean);
 };
 
 export const paginateGames = (
